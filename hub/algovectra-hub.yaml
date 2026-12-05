@@ -1,0 +1,328 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: algovectra-hub
+---
+# Source: algovectra-hub/templates/network.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hub-database
+  namespace: algovectra-hub
+spec:
+  podSelector:
+    matchLabels:
+      app: algovectra-hub-database
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: algovectra-hub
+      ports:
+        - port: 5432
+          protocol: TCP
+  egress: []
+---
+# Source: algovectra-hub/templates/network.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hub
+  namespace: algovectra-hub
+spec:
+  podSelector:
+    matchLabels:
+      app: algovectra-hub
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kong
+      ports:
+        - port: 3000
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app: algovectra-hub-database
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8]
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Source: algovectra-hub/templates/database.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: hub-database
+  namespace: algovectra-hub
+spec:
+  clusterIP: None
+  selector:
+    app: algovectra-hub-database
+  ports:
+    - name: postgres
+      port: 5432
+---
+# Source: algovectra-hub/templates/hub.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: hub
+  namespace: algovectra-hub
+spec:
+  type: ClusterIP
+  selector:
+    app: algovectra-hub
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+# Source: algovectra-hub/templates/hub.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hub
+  namespace: algovectra-hub
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: algovectra-hub
+  template:
+    metadata:
+      labels:
+        app: algovectra-hub
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: hub-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: "ghcr.io/algovectra/algovectra-hub@sha256:1d748dd6b32e7b84153ba8cbb8b8a1402e71844a7bcde042853cd7b70b9eb895"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hub-database
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      containers:
+        - name: hub
+          image: "ghcr.io/algovectra/algovectra-hub@sha256:1d1547586b28b4615a8bcb0079846a724c35af84c9f9d43f3a54fc64f82c8de3"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          envFrom:
+            - secretRef:
+                name: hub-runtime
+          env:
+            - name: APP_ENV
+              value: production
+            - name: HUB_DEMO_MODE
+              value: "false"
+            - name: WORKOS_COOKIE_NAME
+              value: algovectra-hub-session
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hub-database
+                  key: DATABASE_URL
+          ports:
+            - name: http
+              containerPort: 3000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+---
+# Source: algovectra-hub/templates/database.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: hub-database
+  namespace: algovectra-hub
+spec:
+  serviceName: hub-database
+  replicas: 1
+  selector:
+    matchLabels:
+      app: algovectra-hub-database
+  template:
+    metadata:
+      labels:
+        app: algovectra-hub-database
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: "docker.io/library/postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: POSTGRES_DB
+              value: algovectra_hub
+            - name: POSTGRES_USER
+              value: algovectra
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hub-database
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, algovectra, -d, algovectra_hub]
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: "local-path"
+        resources:
+          requests:
+            storage: "10Gi"
+---
+# Source: algovectra-hub/templates/secrets.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: hub-runtime
+  namespace: algovectra-hub
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: local-algovectra
+  target:
+    name: hub-runtime
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: algovectra-hub/runtime
+---
+# Source: algovectra-hub/templates/secrets.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: hub-database
+  namespace: algovectra-hub
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: local-algovectra
+  target:
+    name: hub-database
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        POSTGRES_PASSWORD: '{{ .POSTGRES_PASSWORD }}'
+        DATABASE_URL: 'postgresql://algovectra:{{ .POSTGRES_PASSWORD }}@hub-database:5432/algovectra_hub?connect_timeout=5'
+  data:
+    - secretKey: POSTGRES_PASSWORD
+      remoteRef:
+        key: algovectra-hub/database
+        property: POSTGRES_PASSWORD
+---
+# Source: algovectra-hub/templates/secrets.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: hub-registry
+  namespace: algovectra-hub
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: local-algovectra
+  target:
+    name: hub-registry
+    creationPolicy: Owner
+    template:
+      type: kubernetes.io/dockerconfigjson
+  data:
+    - secretKey: .dockerconfigjson
+      remoteRef:
+        key: algovectra-hub/registry
+        property: .dockerconfigjson
