@@ -1,24 +1,3 @@
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: hub-tls-bootstrap
-  namespace: algovectra-hub
-  annotations:
-    argocd.argoproj.io/sync-wave: "-1"
-spec:
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: ClusterSecretStore
-    name: local-algovectra
-  target:
-    name: hub-tls-bootstrap
-    creationPolicy: Owner
-    template:
-      type: kubernetes.io/tls
-  dataFrom:
-    - extract:
-        key: algovectra-hub/tls-bootstrap
----
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -33,7 +12,7 @@ spec:
   tls:
     - hosts:
         - hub.algovectra.com
-      secretName: hub-tls-bootstrap
+      secretName: hub-managed-tls
   rules:
     - host: hub.algovectra.com
       http:
